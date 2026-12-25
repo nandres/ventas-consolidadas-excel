@@ -10,8 +10,9 @@ Muestra de trabajo con **datos ficticios**. Une las exportaciones de tres cajas,
 
 - **Reconoce cada formato:** fechas como texto, punto y coma, títulos arriba, filas de totales y montos escritos como texto.
 - **Normaliza los productos** contra `catalogo.csv`, aunque cada caja los nombre distinto.
-- **Elimina los duplicados** y lo deja anotado.
-- **Marca los totales mal cargados** en una hoja «Revisar», sin cambiarlos por su cuenta.
+- **Cuenta los tickets por caja, fecha y número.** Si el número vuelve a usarse al día siguiente, se cuentan ambas ventas.
+- **Elimina y registra duplicados** del mismo ticket con igual producto, cantidad, precio y total. Si se escanean productos idénticos en renglones separados, agregá una columna `id_linea` para distinguirlos. Sin ese dato, los renglones idénticos se consideran duplicados.
+- **Conserva los importes informados por la caja.** La columna «Calculado» muestra cantidad por precio y la hoja «Revisar» señala diferencias. El resumen usa los importes originales y permite compararlos con los calculados.
 
 ## Correrlo
 
@@ -31,10 +32,10 @@ En Windows también se puede abrir `consolidar.bat` con doble clic.
 | `catalogo.csv` | Los nombres correctos de los productos |
 | `generar_datos.py` | Crea los datos de ejemplo |
 
-El CI corre el script completo y abre el Excel que genera.
+Ejecutá `python -m unittest -v` para probar los tickets de días distintos, los renglones repetidos y las diferencias de importe. El CI corre esas pruebas, genera el reporte completo y abre el Excel resultante.
 
 ## Licencia
 
 Software propietario: ver [LICENSE](LICENSE).
 
-Hecho por **Marcos Arellano** · [marcos-arellano.vercel.app](https://marcos-arellano.vercel.app)
+Hecho por **Marcos Arellano** · [marcosarellano.vercel.app](https://marcosarellano.vercel.app/)

@@ -8,7 +8,7 @@ Qué hace:
   - Unifica fechas (texto dd/mm/aaaa, aaaa-mm-dd o fecha de Excel) y montos ("15.000" o 15000).
   - Lleva cada producto a su nombre de `catalogo.csv`, aunque esté escrito distinto.
   - Elimina renglones duplicados y filas vacías o de totales.
-  - Recalcula cada total como cantidad x precio y deja en la hoja "Revisar" los que no cerraban,
+  - Conserva el total informado, lo compara con cantidad x precio y deja en "Revisar" las diferencias,
     los duplicados y los productos que no están en el catálogo.
 """
 
@@ -31,6 +31,7 @@ SINONIMOS = {
     "precio": {"precio unitario", "precio", "p unit"},
     "total": {"total", "importe", "subtotal"},
     "vendedor": {"vendedor", "cajero"},
+    "linea": {"linea", "renglon", "id linea", "nro linea", "id renglon"},
 }
 
 
@@ -108,13 +109,19 @@ def consolidar() -> tuple[pd.DataFrame, pd.DataFrame]:
     ventas = ventas[ventas["ticket"].notna()].copy()
     revisar = []
 
-    ventas["fecha"] = ventas["fecha"].map(a_fecha)
+    ventas["fecha"] = pd.to_datetime(ventas["fecha"].map(a_fecha)).dt.normalize()
     ventas["ticket"] = ventas["ticket"].map(lambda v: int(a_numero(v)))
     for col in ["cantidad", "precio", "total"]:
         ventas[col] = ventas[col].map(a_numero)
     ventas["producto_original"] = ventas["producto"].astype(str).str.strip()
 
-    duplicados = ventas.duplicated(subset=["caja", "ticket", "producto_original", "cantidad", "precio", "total"])
+    # Una caja puede reiniciar la numeración de tickets cada día.
+    claves = ["caja", "fecha", "ticket", "producto_original", "cantidad", "precio", "total"]
+    # Dos unidades escaneadas por separado pueden tener el mismo precio y descripción.
+    if "linea" in ventas:
+        ventas["linea"] = ventas["linea"].fillna("").astype(str).str.strip()
+        claves.append("linea")
+    duplicados = ventas.duplicated(subset=claves)
     for _, f in ventas[duplicados].iterrows():
         revisar.append(["Duplicado eliminado", f["caja"], f["ticket"], f["fecha"], f["producto_original"],
                         "El mismo renglón estaba cargado dos veces."])
@@ -125,7 +132,7 @@ def consolidar() -> tuple[pd.DataFrame, pd.DataFrame]:
         revisar.append(["Total no cierra", f["caja"], f["ticket"], f["fecha"], f["producto_original"],
                         f"Cargado: {f['total']:,.0f} · Cantidad x precio: {f['cantidad'] * f['precio']:,.0f}"
                         .replace(",", ".")])
-    ventas["total"] = calculado
+    ventas["calculado"] = calculado
 
     reconocido = ventas["producto_original"].map(lambda n: catalogo.get(clave_producto(n)))
     for _, f in ventas[reconocido.isna()].iterrows():
@@ -168,7 +175,9 @@ def escribir(ventas: pd.DataFrame, revisar: pd.DataFrame, ruta: Path) -> None:
         cols = [("Fecha", "fecha", fecha, 12), ("Caja", "caja", None, 9), ("Ticket", "ticket", None, 9),
                 ("Producto", "producto", None, 26), ("Categoría", "categoria", None, 13),
                 ("Cantidad", "cantidad", num, 10), ("Precio", "precio", gs, 13), ("Total", "total", gs, 14),
-                ("Vendedor", "vendedor", None, 11)]
+                ("Vendedor", "vendedor", None, 11), ("Calculado", "calculado", gs, 15)]
+        if "linea" in ventas:
+            cols.append(("Línea", "linea", None, 12))
         datos = [[py(r[c]) for _, c, _, _ in cols] for _, r in ventas.iterrows()]
         hoja.add_table(0, 0, len(datos), len(cols) - 1, {
             "data": datos, "name": "Ventas", "style": "Table Style Light 15",
@@ -184,31 +193,39 @@ def escribir(ventas: pd.DataFrame, revisar: pd.DataFrame, ruta: Path) -> None:
         resumen.set_column("C:C", 3)
         resumen.set_column("D:D", 24)
         resumen.set_column("E:E", 17)
-        resumen.write("A1", "Ventas consolidadas — octubre 2026", titulo)
-        resumen.write("A2", "Minimercado de ejemplo (datos ficticios) · 3 cajas", gris)
+        resumen.write("A1", "Ventas consolidadas", titulo)
+        periodo = f"{ventas.fecha.min():%d/%m/%Y} al {ventas.fecha.max():%d/%m/%Y}"
+        resumen.write("A2", f"{periodo} · Cajas: {ventas.caja.nunique()}", gris)
 
-        tickets = ventas.groupby(["caja", "ticket"]).ngroups
-        resumen.write("A4", "Total vendido", gris)
-        resumen.write_formula("A5", "=SUM(Ventas[Total])", kpi)
+        tickets = ventas.groupby(["caja", "fecha", "ticket"]).ngroups
+        total = float(ventas["total"].sum())
+        resumen.write("A4", "Total informado", gris)
+        resumen.write_formula("A5", "=SUM(Ventas[Total])", kpi, total)
         resumen.write("B4", "Tickets", gris)
         resumen.write("B5", tickets, kpi_num)
         resumen.write("D4", "Ticket promedio", gris)
-        resumen.write_formula("D5", "=A5/B5", kpi)
+        resumen.write_formula("D5", "=A5/B5", kpi, total / tickets)
         resumen.write("E4", "Unidades", gris)
-        resumen.write_formula("E5", "=SUM(Ventas[Cantidad])", kpi_num)
+        resumen.write_formula("E5", "=SUM(Ventas[Cantidad])", kpi_num, float(ventas["cantidad"].sum()))
+        resumen.write("A6", "Total calculado", gris)
+        resumen.write_formula("B6", "=SUM(Ventas[Calculado])", gs, float(ventas["calculado"].sum()))
+        resumen.write("D6", "Informado − calculado", gris)
+        resumen.write_formula("E6", "=A5-B6", gs, total - float(ventas["calculado"].sum()))
 
         fila = 7
         resumen.write(fila, 0, "Por caja", sub)
         cajas = sorted(ventas["caja"].unique())
         for i, caja in enumerate(cajas, start=fila + 1):
             resumen.write(i, 0, caja)
-            resumen.write_formula(i, 1, f"=SUMIFS(Ventas[Total],Ventas[Caja],A{i + 1})", gs)
+            resumen.write_formula(i, 1, f"=SUMIFS(Ventas[Total],Ventas[Caja],A{i + 1})", gs,
+                                  float(ventas.loc[ventas["caja"] == caja, "total"].sum()))
 
         resumen.write(fila, 3, "Por categoría", sub)
         categorias = ventas.groupby("categoria")["total"].sum().sort_values(ascending=False).index
         for i, cat in enumerate(categorias, start=fila + 1):
             resumen.write(i, 3, cat)
-            resumen.write_formula(i, 4, f"=SUMIFS(Ventas[Total],Ventas[Categoría],D{i + 1})", gs)
+            resumen.write_formula(i, 4, f"=SUMIFS(Ventas[Total],Ventas[Categoría],D{i + 1})", gs,
+                                  float(ventas.loc[ventas["categoria"] == cat, "total"].sum()))
         fin_cat = fila + len(categorias)
 
         fila = max(fila + len(cajas), fin_cat) + 2
@@ -217,7 +234,8 @@ def escribir(ventas: pd.DataFrame, revisar: pd.DataFrame, ruta: Path) -> None:
         inicio_top = fila + 1
         for i, prod in enumerate(top, start=inicio_top):
             resumen.write(i, 0, prod)
-            resumen.write_formula(i, 1, f"=SUMIFS(Ventas[Total],Ventas[Producto],A{i + 1})", gs)
+            resumen.write_formula(i, 1, f"=SUMIFS(Ventas[Total],Ventas[Producto],A{i + 1})", gs,
+                                  float(ventas.loc[ventas["producto"] == prod, "total"].sum()))
 
         fila = inicio_top + len(top) + 1
         resumen.write(fila, 0, "Por día", sub)
@@ -225,7 +243,8 @@ def escribir(ventas: pd.DataFrame, revisar: pd.DataFrame, ruta: Path) -> None:
         inicio_dias = fila + 1
         for i, dia in enumerate(dias, start=inicio_dias):
             resumen.write_datetime(i, 0, pd.Timestamp(dia).to_pydatetime(), fecha)
-            resumen.write_formula(i, 1, f"=SUMIFS(Ventas[Total],Ventas[Fecha],A{i + 1})", gs)
+            resumen.write_formula(i, 1, f"=SUMIFS(Ventas[Total],Ventas[Fecha],A{i + 1})", gs,
+                                  float(ventas.loc[ventas["fecha"] == dia, "total"].sum()))
         fin_dias = inicio_dias + len(dias) - 1
 
         g_dias = libro.add_chart({"type": "column"})
@@ -274,8 +293,10 @@ def escribir(ventas: pd.DataFrame, revisar: pd.DataFrame, ruta: Path) -> None:
             ("2. Hacer doble clic en «consolidar.bat».", None),
             ("3. Abrir «salida/ventas_consolidadas.xlsx».", None),
             ("", None),
-            ("La hoja «Revisar» muestra los duplicados eliminados, los totales que no cerraban", None),
-            ("(se recalculan como cantidad x precio) y los productos que no están en «catalogo.csv».", None),
+            ("El resumen usa los totales informados por cada caja. Calculado muestra cantidad × precio.", None),
+            ("Revisar muestra diferencias de importe, duplicados y productos sin catalogar.", None),
+            ("Cada ticket se identifica por caja, fecha y número.", None),
+            ("Usá la columna id_linea para distinguir renglones idénticos dentro del mismo ticket.", None),
             ("Para un producto nuevo, agregar una línea en «catalogo.csv» y volver a ejecutar.", None),
         ]
         for i, (texto, fmt) in enumerate(pasos):

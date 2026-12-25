@@ -17,5 +17,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
+      - run: python -m unittest -v
       - run: python consolidar.py
       - run: python -c "import openpyxl; w = openpyxl.load_workbook('salida/ventas_consolidadas.xlsx'); print(w.sheetnames)"
